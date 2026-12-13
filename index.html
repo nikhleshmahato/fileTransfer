@@ -1,0 +1,1396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BeamDrop — Zero-Cloud P2P Transfer</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Typography: Plus Jakarta Sans & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Client-side QR Generator, Camera QR Decoder, and Ephemeral Signaling Client -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+  <script src="https://unpkg.com/mqtt@5.5.0/dist/mqtt.min.js"></script>
+
+  <style>
+    :root {
+      --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background-color: #f8fafc;
+      color: #0f172a;
+      min-height: 100dvh;
+      margin: 0;
+      overflow-x: hidden;
+    }
+
+    .font-mono-tabular {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Segmented Pill Transition */
+    .tab-pill {
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Tactile Button Feedback */
+    .btn-press {
+      transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease;
+    }
+    .btn-press:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    /* Card & Panel Entrance Motion */
+    @keyframes panelEnter {
+      from {
+        opacity: 0;
+        transform: translateY(8px) scale(0.99);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+    .panel-enter {
+      animation: panelEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    /* Radar Pulse */
+    @keyframes radarRing {
+      0% {
+        transform: scale(0.8);
+        opacity: 0.85;
+      }
+      100% {
+        transform: scale(2.4);
+        opacity: 0;
+      }
+    }
+    .radar-ring {
+      animation: radarRing 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+
+    /* Progress Bar Shimmer */
+    @keyframes shimmerSlide {
+      0% {
+        background-position: -200% 0;
+      }
+      100% {
+        background-position: 200% 0;
+      }
+    }
+    .progress-shimmer {
+      background-image: linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0) 0%,
+        rgba(255, 255, 255, 0.35) 50%,
+        rgba(255, 255, 255, 0) 100%
+      );
+      background-size: 200% 100%;
+      animation: shimmerSlide 1.4s linear infinite;
+    }
+
+    /* Checkmark Stroke Animation */
+    @keyframes strokeDraw {
+      from {
+        stroke-dashoffset: 24;
+      }
+      to {
+        stroke-dashoffset: 0;
+      }
+    }
+    .check-stroke {
+      stroke-dasharray: 24;
+      stroke-dashoffset: 0;
+      animation: strokeDraw 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    /* Camera Scanner Laser */
+    @keyframes scanLaser {
+      0%, 100% {
+        top: 12%;
+      }
+      50% {
+        top: 86%;
+      }
+    }
+    .scanner-laser {
+      animation: scanLaser 2s ease-in-out infinite;
+    }
+
+    /* Proportional Scaling Only on Small Mobile Devices (Desktop stays spacious at 480px) */
+    @media (max-width: 480px) {
+      .bd-shell {
+        padding: 12px 14px;
+      }
+      .bd-card {
+        padding: 16px;
+        border-radius: 20px;
+      }
+      .bd-qr-frame {
+        padding: 10px;
+        border-radius: 14px;
+      }
+      .bd-qr-canvas {
+        width: min(172px, 46vw) !important;
+        height: min(172px, 46vw) !important;
+      }
+      .bd-key-text {
+        font-size: 14px;
+        letter-spacing: 0.08em;
+      }
+      .bd-key-input {
+        min-height: 48px;
+        font-size: 15px;
+        letter-spacing: 0.08em;
+      }
+      .bd-dropzone {
+        min-height: 110px;
+        padding: 14px;
+      }
+    }
+  </style>
+</head>
+<body class="bd-shell flex flex-col items-center justify-center px-4 py-8 sm:py-12 selection:bg-blue-600 selection:text-white">
+
+  <!-- Minimal Toast Container -->
+  <div id="toastContainer" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 w-full max-w-[360px] pointer-events-none px-4"></div>
+
+  <!-- Main Container: 480px Spacious Desktop, Proportional Mobile -->
+  <main class="w-full max-w-[480px] panel-enter">
+
+    <!-- Compact Brand Header -->
+    <header class="flex items-center justify-between mb-4 sm:mb-5 px-1">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shadow-sm shadow-blue-600/25">
+          <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
+          </svg>
+        </div>
+        <h1 class="text-lg font-bold tracking-tight text-slate-900">BeamDrop</h1>
+      </div>
+
+      <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide uppercase text-slate-500 bg-white border border-slate-200/90 px-2.5 py-1 rounded-full shadow-2xs">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+        P2P Direct
+      </span>
+    </header>
+
+    <!-- Top Segmented Send / Receive Switcher -->
+    <div class="relative grid grid-cols-2 p-1 bg-slate-200/75 rounded-2xl mb-3.5 sm:mb-4 select-none">
+      <div id="tabIndicator" class="tab-pill absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] bg-white rounded-xl shadow-xs"></div>
+      <button id="tabSendBtn" type="button" onclick="switchMode('send')" class="relative z-10 min-h-[44px] text-sm font-bold text-slate-900 transition-colors">
+        Send
+      </button>
+      <button id="tabReceiveBtn" type="button" onclick="switchMode('receive')" class="relative z-10 min-h-[44px] text-sm font-bold text-slate-500 transition-colors">
+        Receive
+      </button>
+    </div>
+
+    <!-- Primary Card (24px padding on desktop, 16px on <=480px) -->
+    <div class="bd-card bg-white border border-slate-200/90 rounded-3xl p-6 shadow-[0_8px_30px_rgb(15,23,42,0.04)]">
+
+      <!-- ==================== SEND PANEL ==================== -->
+      <section id="senderPanel" class="panel-enter space-y-4">
+
+        <!-- File / Text Mode Switcher -->
+        <div class="relative grid grid-cols-2 p-1 bg-slate-100 border border-slate-200/70 rounded-xl select-none">
+          <div id="sendTypeIndicator" class="tab-pill absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] bg-white rounded-lg shadow-2xs"></div>
+          <button id="sendTypeFileBtn" type="button" onclick="switchSendType('file')" class="relative z-10 min-h-[36px] text-xs font-bold text-slate-900 transition-colors">
+            File
+          </button>
+          <button id="sendTypeTextBtn" type="button" onclick="switchSendType('text')" class="relative z-10 min-h-[36px] text-xs font-bold text-slate-500 transition-colors">
+            Text
+          </button>
+        </div>
+
+        <!-- FILE INPUT MODE -->
+        <div id="sendFileModeBox">
+          <label id="dropZone" for="fileInput" class="bd-dropzone group relative flex flex-col items-center justify-center min-h-[136px] border-2 border-dashed border-slate-200 hover:border-blue-500 rounded-2xl p-5 text-center cursor-pointer transition-colors bg-slate-50/60 hover:bg-blue-50/30">
+            <input type="file" id="fileInput" class="sr-only" />
+            <div class="w-11 h-11 rounded-2xl bg-white border border-slate-200/80 text-blue-600 flex items-center justify-center mb-2 shadow-2xs group-hover:scale-105 transition-transform">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+            </div>
+            <p id="selectedFileLabel" class="text-sm font-semibold text-slate-800 break-all line-clamp-2">Choose file</p>
+            <p id="selectedFileSize" class="text-xs font-mono-tabular font-medium text-slate-400 mt-0.5 hidden"></p>
+          </label>
+        </div>
+
+        <!-- TEXT / CLIPBOARD INPUT MODE -->
+        <div id="sendTextModeBox" class="hidden space-y-2.5">
+          <div class="relative">
+            <textarea
+              id="sendTextInput"
+              rows="4"
+              placeholder="Paste or type text…"
+              class="w-full rounded-2xl bg-slate-50 border border-slate-200 focus:border-blue-600 focus:bg-white p-3.5 pr-16 text-sm font-mono-tabular text-slate-900 placeholder:text-slate-400 focus:outline-none transition-colors resize-none"
+            ></textarea>
+            <button
+              type="button"
+              onclick="pasteFromClipboard()"
+              class="btn-press absolute top-2.5 right-2.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700 shadow-2xs"
+            >
+              Paste
+            </button>
+          </div>
+          <button
+            id="generateTextKeyBtn"
+            type="button"
+            onclick="startSenderTextSession()"
+            class="btn-press w-full min-h-[46px] rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold shadow-sm shadow-blue-600/20"
+          >
+            Generate Key
+          </button>
+        </div>
+
+        <!-- High-Contrast QR Code & 12-Character Key Display -->
+        <div id="senderShareBox" class="hidden panel-enter space-y-3.5 pt-1">
+          <div class="flex justify-center">
+            <div class="bd-qr-frame bg-white p-4 rounded-2xl border-2 border-slate-900 shadow-2xs">
+              <canvas id="offerQrCanvas" class="bd-qr-canvas w-48 h-48 block"></canvas>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5">
+            <span id="generatedKeyDisplay" class="bd-key-text font-mono-tabular text-lg font-bold tracking-[0.12em] text-slate-900 select-all">
+              ---- ---- ----
+            </span>
+            <button type="button" onclick="copyKey()" class="btn-press min-h-[40px] px-3.5 rounded-xl bg-white hover:bg-slate-100 text-blue-600 border border-slate-200 text-xs font-bold shadow-2xs shrink-0">
+              Copy
+            </button>
+          </div>
+        </div>
+
+        <!-- Sender Status & Live Speed -->
+        <div id="senderStatusRow" class="hidden flex items-center justify-between gap-2 px-1 pt-0.5">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span id="senderRadar" class="relative flex h-2.5 w-2.5 shrink-0">
+              <span class="radar-ring absolute inline-flex h-full w-full rounded-full bg-blue-500"></span>
+              <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-600"></span>
+            </span>
+            <span id="senderCheckIcon" class="hidden w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
+                <path class="check-stroke" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            </span>
+            <span id="senderStatusText" class="text-xs font-semibold text-slate-600 truncate">Waiting for receiver…</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="senderSpeedText" class="hidden text-[11px] font-mono-tabular font-semibold text-blue-600"></span>
+            <button type="button" onclick="resetSender()" class="text-xs font-semibold text-slate-400 hover:text-slate-700 py-1 px-1.5">
+              Clear
+            </button>
+          </div>
+        </div>
+
+        <!-- Sender Progress Bar -->
+        <div id="sendProgressWrapper" class="hidden">
+          <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+            <div id="sendProgressBar" class="relative progress-shimmer h-full bg-blue-600 rounded-full transition-all duration-150" style="width: 0%"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== RECEIVE PANEL ==================== -->
+      <section id="receiverPanel" class="hidden panel-enter space-y-4">
+
+        <!-- 10–12 Char Key Input + QR Scanner Trigger -->
+        <div class="relative flex items-center">
+          <input
+            id="keyInput"
+            type="text"
+            inputmode="text"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            maxlength="14"
+            placeholder="XXXX-XXXX-XXXX"
+            aria-label="10 to 12 character verification key"
+            class="bd-key-input w-full min-h-[54px] rounded-2xl bg-slate-50 border border-slate-200 focus:border-blue-600 focus:bg-white pl-4 pr-14 text-[17px] font-mono-tabular font-bold tracking-[0.12em] text-slate-900 placeholder:text-slate-300 placeholder:font-medium focus:outline-none transition-colors"
+          />
+          <button
+            type="button"
+            onclick="openScanner()"
+            aria-label="Scan QR Code"
+            class="btn-press absolute right-1.5 w-11 h-11 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shadow-2xs"
+          >
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 013.75 9.375v-4.5zM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 01-1.125-1.125v-4.5zM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0113.5 9.375v-4.5z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6.75 6.75h.75v.75h-.75v-.75zM6.75 16.5h.75v.75h-.75v-.75zM16.5 6.75h.75v.75h-.75v-.75zM13.5 13.5h.75v.75h-.75v-.75zM13.5 19.5h.75v.75h-.75v-.75zM19.5 13.5h.75v.75h-.75v-.75zM19.5 19.5h.75v.75h-.75v-.75zM16.5 16.5h.75v.75h-.75v-.75z" />
+            </svg>
+          </button>
+        </div>
+
+        <button
+          id="connectReceiverBtn"
+          type="button"
+          class="btn-press w-full min-h-[50px] rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-sm font-bold shadow-sm shadow-blue-600/20"
+        >
+          Receive
+        </button>
+
+        <!-- Receiver Status & Live Speed -->
+        <div id="receiverStatusRow" class="hidden flex items-center justify-between gap-2 px-1 pt-0.5">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span id="receiverRadar" class="relative flex h-2.5 w-2.5 shrink-0">
+              <span class="radar-ring absolute inline-flex h-full w-full rounded-full bg-blue-500"></span>
+              <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-600"></span>
+            </span>
+            <span id="receiverCheckIcon" class="hidden w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
+                <path class="check-stroke" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            </span>
+            <span id="receiverStatusText" class="text-xs font-semibold text-slate-600 truncate">Connecting…</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="receiverSpeedText" class="hidden text-[11px] font-mono-tabular font-semibold text-blue-600"></span>
+            <button type="button" onclick="resetReceiver()" class="text-xs font-semibold text-slate-400 hover:text-slate-700 py-1 px-1.5 shrink-0">
+              Clear
+            </button>
+          </div>
+        </div>
+
+        <!-- Receiver Progress Bar -->
+        <div id="receiveProgressWrapper" class="hidden">
+          <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+            <div id="receiveProgressBar" class="relative progress-shimmer h-full bg-blue-600 rounded-full transition-all duration-150" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- Received File / Text Output Container -->
+        <div id="downloadContainer" class="space-y-2.5"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ==================== QR SCANNER MODAL ==================== -->
+  <div id="scannerModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="panel-enter bg-white rounded-3xl max-w-[360px] w-full overflow-hidden shadow-2xl">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+        <span class="text-sm font-bold text-slate-900">Scan QR</span>
+        <button type="button" onclick="closeScanner()" class="btn-press w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center" aria-label="Close">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="p-4 space-y-3">
+        <div class="relative aspect-square w-full bg-slate-950 rounded-2xl overflow-hidden flex items-center justify-center">
+          <video id="scannerVideo" class="w-full h-full object-cover" playsinline muted></video>
+          <canvas id="scannerOffscreenCanvas" class="hidden"></canvas>
+
+          <div class="absolute inset-8 border-2 border-white/90 rounded-2xl pointer-events-none shadow-[0_0_0_9999px_rgba(15,23,42,0.5)]">
+            <div class="scanner-laser absolute left-2 right-2 h-0.5 bg-blue-400 shadow-[0_0_8px_#60a5fa]"></div>
+          </div>
+
+          <div id="scannerPlaceholder" class="absolute inset-0 flex items-center justify-center p-6 bg-slate-900 text-center">
+            <p id="scannerPlaceholderText" class="text-xs font-medium text-slate-300">Starting camera…</p>
+          </div>
+        </div>
+
+        <button id="switchCameraBtn" type="button" onclick="switchCamera()" class="hidden btn-press w-full min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800">
+          Flip Camera
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. 10–12 CHARACTER ALPHANUMERIC KEY GENERATOR & FORMATTER
+    // =========================================================================
+    const KEY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+    function generateVerificationKey(length = 12) {
+      const bytes = new Uint8Array(length);
+      crypto.getRandomValues(bytes);
+      let out = "";
+      for (let i = 0; i < length; i++) {
+        out += KEY_ALPHABET[bytes[i] % KEY_ALPHABET.length];
+      }
+      return out;
+    }
+
+    function normalizeKey(raw) {
+      return String(raw || "")
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, "")
+        .slice(0, 12);
+    }
+
+    function formatKeyGrouped(raw) {
+      const clean = normalizeKey(raw);
+      return clean.match(/.{1,4}/g)?.join("-") || clean;
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes || bytes === 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+      const val = bytes / Math.pow(1024, idx);
+      return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+    }
+
+    // =========================================================================
+    // 2. UI NAVIGATION, CLIPBOARD, TOASTS & KEY AUTO-FORMAT
+    // =========================================================================
+    let currentMode = "send";
+    let currentSendType = "file";
+    let currentRawSenderKey = "";
+
+    function showToast(msg, isError = false) {
+      const container = document.getElementById("toastContainer");
+      const toast = document.createElement("div");
+      toast.className = `panel-enter px-4 py-2.5 rounded-full text-xs font-bold shadow-lg ${
+        isError ? "bg-rose-600 text-white" : "bg-slate-900 text-white"
+      }`;
+      toast.textContent = msg;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = "0";
+        toast.style.transition = "opacity 0.2s ease";
+        setTimeout(() => toast.remove(), 220);
+      }, 2200);
+    }
+
+    function switchMode(mode) {
+      if (currentMode === mode) return;
+      currentMode = mode;
+
+      const indicator = document.getElementById("tabIndicator");
+      const sendBtn = document.getElementById("tabSendBtn");
+      const recvBtn = document.getElementById("tabReceiveBtn");
+      const senderPanel = document.getElementById("senderPanel");
+      const receiverPanel = document.getElementById("receiverPanel");
+
+      if (mode === "send") {
+        indicator.style.transform = "translateX(0%)";
+        sendBtn.classList.replace("text-slate-500", "text-slate-900");
+        recvBtn.classList.replace("text-slate-900", "text-slate-500");
+        receiverPanel.classList.add("hidden");
+        senderPanel.classList.remove("hidden");
+      } else {
+        indicator.style.transform = "translateX(100%)";
+        recvBtn.classList.replace("text-slate-500", "text-slate-900");
+        sendBtn.classList.replace("text-slate-900", "text-slate-500");
+        senderPanel.classList.add("hidden");
+        receiverPanel.classList.remove("hidden");
+      }
+    }
+
+    function switchSendType(type) {
+      if (currentSendType === type) return;
+      currentSendType = type;
+      resetSender();
+
+      const indicator = document.getElementById("sendTypeIndicator");
+      const fileBtn = document.getElementById("sendTypeFileBtn");
+      const textBtn = document.getElementById("sendTypeTextBtn");
+      const fileBox = document.getElementById("sendFileModeBox");
+      const textBox = document.getElementById("sendTextModeBox");
+
+      if (type === "file") {
+        indicator.style.transform = "translateX(0%)";
+        fileBtn.classList.replace("text-slate-500", "text-slate-900");
+        textBtn.classList.replace("text-slate-900", "text-slate-500");
+        textBox.classList.add("hidden");
+        fileBox.classList.remove("hidden");
+      } else {
+        indicator.style.transform = "translateX(100%)";
+        textBtn.classList.replace("text-slate-500", "text-slate-900");
+        fileBtn.classList.replace("text-slate-900", "text-slate-500");
+        fileBox.classList.add("hidden");
+        textBox.classList.remove("hidden");
+      }
+    }
+
+    async function pasteFromClipboard() {
+      const textarea = document.getElementById("sendTextInput");
+      try {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          const clipText = await navigator.clipboard.readText();
+          if (clipText) {
+            textarea.value = clipText;
+            showToast("Pasted");
+            return;
+          }
+        }
+      } catch (e) {
+        // Fallback when iframe blocks programmatic clipboard read
+      }
+      textarea.focus();
+      showToast("Press Ctrl/Cmd+V", true);
+    }
+
+    function copyPlainText(text, btnEl) {
+      const tmp = document.createElement("textarea");
+      tmp.value = text;
+      document.body.appendChild(tmp);
+      tmp.select();
+      try {
+        document.execCommand("copy");
+        if (btnEl) {
+          const orig = btnEl.innerHTML;
+          btnEl.innerHTML = `
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+            </svg>
+            Copied
+          `;
+          setTimeout(() => {
+            btnEl.innerHTML = orig;
+          }, 1800);
+        }
+        showToast("Copied");
+      } catch (e) {
+        showToast("Copy failed", true);
+      }
+      document.body.removeChild(tmp);
+    }
+
+    function copyKey() {
+      if (!currentRawSenderKey) return;
+      const formatted = formatKeyGrouped(currentRawSenderKey);
+      const tmp = document.createElement("textarea");
+      tmp.value = formatted;
+      document.body.appendChild(tmp);
+      tmp.select();
+      try {
+        document.execCommand("copy");
+        showToast("Key copied");
+      } catch (e) {
+        showToast("Copy failed", true);
+      }
+      document.body.removeChild(tmp);
+    }
+
+    const keyInputEl = document.getElementById("keyInput");
+    keyInputEl.addEventListener("input", () => {
+      const formatted = formatKeyGrouped(keyInputEl.value);
+      keyInputEl.value = formatted;
+    });
+
+    function renderQr(canvasId, text) {
+      const canvas = document.getElementById(canvasId);
+      if (!canvas || typeof QRious === "undefined") return;
+      new QRious({
+        element: canvas,
+        value: text,
+        size: 384,
+        level: "M",
+        background: "#ffffff",
+        foreground: "#000000",
+        padding: 16
+      });
+    }
+
+    // =========================================================================
+    // 3. AES-256-GCM KEY DERIVATION & EPHEMERAL RAM-ONLY SIGNALING
+    // =========================================================================
+    const SIGNAL_BROKERS = [
+      "wss://broker.emqx.io:8084/mqtt",
+      "wss://broker.hivemq.com:8884/mqtt"
+    ];
+
+    async function deriveSessionCrypto(rawKey) {
+      const clean = normalizeKey(rawKey);
+      const enc = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(clean),
+        { name: "PBKDF2" },
+        false,
+        ["deriveKey", "deriveBits"]
+      );
+
+      const aesKey = await crypto.subtle.deriveKey(
+        {
+          name: "PBKDF2",
+          salt: enc.encode("BeamDrop-v3-Salt"),
+          iterations: 100000,
+          hash: "SHA-256"
+        },
+        baseKey,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+
+      const topicBits = await crypto.subtle.deriveBits(
+        {
+          name: "PBKDF2",
+          salt: enc.encode("BeamDrop-Rendezvous-v3"),
+          iterations: 20000,
+          hash: "SHA-256"
+        },
+        baseKey,
+        128
+      );
+
+      const topicHex = Array.from(new Uint8Array(topicBits))
+        .map(b => b.toString(16).padStart(2, "0"))
+        .join("");
+
+      return { aesKey, topic: `beamdrop/v3/${topicHex}` };
+    }
+
+    async function encryptJson(aesKey, payloadObj) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const encoded = new TextEncoder().encode(JSON.stringify(payloadObj));
+      const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, encoded);
+      const combined = new Uint8Array(iv.length + cipherBuf.byteLength);
+      combined.set(iv, 0);
+      combined.set(new Uint8Array(cipherBuf), iv.length);
+      let bin = "";
+      for (let i = 0; i < combined.length; i++) {
+        bin += String.fromCharCode(combined[i]);
+      }
+      return btoa(bin);
+    }
+
+    async function decryptJson(aesKey, base64Str) {
+      const bin = atob(base64Str);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      const iv = bytes.slice(0, 12);
+      const ciphertext = bytes.slice(12);
+      const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, ciphertext);
+      return JSON.parse(new TextDecoder().decode(plainBuf));
+    }
+
+    let mqttClient = null;
+    const clientSenderId = crypto.randomUUID ? crypto.randomUUID() : String(Math.random());
+
+    function closeSignaling() {
+      if (mqttClient) {
+        try {
+          mqttClient.end(true);
+        } catch (e) {}
+        mqttClient = null;
+      }
+    }
+
+    function openSignaling(topic, onMessage) {
+      closeSignaling();
+      return new Promise((resolve, reject) => {
+        let idx = 0;
+        let settled = false;
+
+        const connectBroker = () => {
+          if (idx >= SIGNAL_BROKERS.length) {
+            if (!settled) {
+              settled = true;
+              reject(new Error("Signaling unreachable"));
+            }
+            return;
+          }
+
+          const url = SIGNAL_BROKERS[idx++];
+          const client = mqtt.connect(url, {
+            clientId: "bd_" + Math.random().toString(16).slice(2, 10),
+            clean: true,
+            connectTimeout: 5000,
+            reconnectPeriod: 0
+          });
+
+          const timer = setTimeout(() => {
+            if (!settled) {
+              client.end(true);
+              connectBroker();
+            }
+          }, 5500);
+
+          client.on("connect", () => {
+            clearTimeout(timer);
+            mqttClient = client;
+            client.subscribe(topic, { qos: 0 }, err => {
+              if (!err && !settled) {
+                settled = true;
+                resolve(client);
+              }
+            });
+          });
+
+          client.on("message", (_t, payload) => {
+            try {
+              const envelope = JSON.parse(payload.toString());
+              if (envelope.sid === clientSenderId) return;
+              onMessage(envelope.data);
+            } catch (e) {}
+          });
+
+          client.on("error", () => {
+            clearTimeout(timer);
+            if (!settled) {
+              client.end(true);
+              connectBroker();
+            }
+          });
+        };
+
+        connectBroker();
+      });
+    }
+
+    function broadcastSignal(topic, encryptedData) {
+      if (!mqttClient || !mqttClient.connected) return;
+      mqttClient.publish(
+        topic,
+        JSON.stringify({ sid: clientSenderId, data: encryptedData }),
+        { qos: 0, retain: false }
+      );
+    }
+
+    // =========================================================================
+    // 4. CAMERA QR SCANNER (getUserMedia + jsQR)
+    // =========================================================================
+    let scannerStream = null;
+    let scannerAnimFrame = null;
+    let scannerFacingMode = "environment";
+
+    async function openScanner() {
+      const modal = document.getElementById("scannerModal");
+      const placeholder = document.getElementById("scannerPlaceholder");
+      const placeholderText = document.getElementById("scannerPlaceholderText");
+
+      modal.classList.remove("hidden");
+      placeholder.classList.remove("hidden");
+      placeholderText.textContent = "Starting camera…";
+
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cameras = devices.filter(d => d.kind === "videoinput");
+        document.getElementById("switchCameraBtn").classList.toggle("hidden", cameras.length < 2);
+      } catch (e) {}
+
+      await startCameraStream();
+    }
+
+    async function startCameraStream() {
+      stopCameraStream();
+      const video = document.getElementById("scannerVideo");
+      const placeholder = document.getElementById("scannerPlaceholder");
+      const placeholderText = document.getElementById("scannerPlaceholderText");
+
+      try {
+        scannerStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: scannerFacingMode },
+            width: { ideal: 720 },
+            height: { ideal: 720 }
+          },
+          audio: false
+        });
+        video.srcObject = scannerStream;
+        await video.play();
+        placeholder.classList.add("hidden");
+        scanVideoLoop();
+      } catch (err) {
+        placeholder.classList.remove("hidden");
+        placeholderText.textContent = "Camera access denied";
+      }
+    }
+
+    function scanVideoLoop() {
+      const video = document.getElementById("scannerVideo");
+      const canvas = document.getElementById("scannerOffscreenCanvas");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+      if (video.readyState === video.HAVE_ENOUGH_DATA && typeof jsQR === "function") {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(imgData.data, imgData.width, imgData.height, {
+          inversionAttempts: "attemptBoth"
+        });
+
+        if (code && code.data) {
+          const clean = normalizeKey(code.data);
+          if (clean.length >= 10 && clean.length <= 12) {
+            closeScanner();
+            keyInputEl.value = formatKeyGrouped(clean);
+            document.getElementById("connectReceiverBtn").click();
+            return;
+          }
+        }
+      }
+      scannerAnimFrame = requestAnimationFrame(scanVideoLoop);
+    }
+
+    async function switchCamera() {
+      scannerFacingMode = scannerFacingMode === "environment" ? "user" : "environment";
+      await startCameraStream();
+    }
+
+    function stopCameraStream() {
+      if (scannerAnimFrame) {
+        cancelAnimationFrame(scannerAnimFrame);
+        scannerAnimFrame = null;
+      }
+      if (scannerStream) {
+        scannerStream.getTracks().forEach(t => t.stop());
+        scannerStream = null;
+      }
+    }
+
+    function closeScanner() {
+      stopCameraStream();
+      document.getElementById("scannerModal").classList.add("hidden");
+    }
+
+    // =========================================================================
+    // 5. WEBRTC P2P MULTI-GB FILE & TEXT STREAMING ENGINE
+    // =========================================================================
+    const rtcConfig = {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" }
+      ]
+    };
+    const CHUNK_SIZE = 65536; // 64 KB WebRTC chunk size
+    const BUFFER_LOW_THRESHOLD = 262144; // 256 KB low-water resume mark
+    const MAX_BUFFERED_AMOUNT = 1048576; // 1 MB backpressure ceiling
+
+    function waitIceComplete(pc) {
+      return new Promise(resolve => {
+        if (pc.iceGatheringState === "complete") {
+          resolve();
+          return;
+        }
+        const onChange = () => {
+          if (pc.iceGatheringState === "complete") {
+            pc.removeEventListener("icegatheringstatechange", onChange);
+            resolve();
+          }
+        };
+        pc.addEventListener("icegatheringstatechange", onChange);
+        setTimeout(resolve, 2500);
+      });
+    }
+
+    // ----------------- SENDER -----------------
+    let senderPC = null;
+    let dataChannel = null;
+    let senderTimer = null;
+
+    const dropZone = document.getElementById("dropZone");
+    const fileInput = document.getElementById("fileInput");
+
+    function setSenderStatus(text, done = false) {
+      document.getElementById("senderStatusRow").classList.remove("hidden");
+      document.getElementById("senderStatusText").textContent = text;
+      document.getElementById("senderRadar").classList.toggle("hidden", done);
+      document.getElementById("senderCheckIcon").classList.toggle("hidden", !done);
+    }
+
+    async function startSenderFileSession(file) {
+      cleanupSenderConnection();
+
+      document.getElementById("selectedFileLabel").textContent = file.name;
+      const sizeEl = document.getElementById("selectedFileSize");
+      sizeEl.textContent = formatBytes(file.size);
+      sizeEl.classList.remove("hidden");
+
+      await initSenderHandshake(dc => streamFile(dc, file));
+    }
+
+    async function startSenderTextSession() {
+      const rawText = document.getElementById("sendTextInput").value;
+      if (!rawText || !rawText.trim()) {
+        showToast("Enter text first", true);
+        document.getElementById("sendTextInput").focus();
+        return;
+      }
+
+      cleanupSenderConnection();
+      await initSenderHandshake(dc => streamText(dc, rawText));
+    }
+
+    async function initSenderHandshake(onChannelReady) {
+      try {
+        currentRawSenderKey = generateVerificationKey(12);
+        document.getElementById("generatedKeyDisplay").textContent = formatKeyGrouped(currentRawSenderKey);
+        renderQr("offerQrCanvas", currentRawSenderKey);
+        document.getElementById("senderShareBox").classList.remove("hidden");
+        setSenderStatus("Waiting for receiver…");
+
+        const { aesKey, topic } = await deriveSessionCrypto(currentRawSenderKey);
+
+        senderPC = new RTCPeerConnection(rtcConfig);
+        dataChannel = senderPC.createDataChannel("beamdrop", { ordered: true });
+        dataChannel.binaryType = "arraybuffer";
+        dataChannel.bufferedAmountLowThreshold = BUFFER_LOW_THRESHOLD;
+
+        dataChannel.onopen = () => {
+          if (senderTimer) clearInterval(senderTimer);
+          closeSignaling();
+          onChannelReady(dataChannel);
+        };
+
+        const offer = await senderPC.createOffer();
+        await senderPC.setLocalDescription(offer);
+        await waitIceComplete(senderPC);
+
+        const encryptedOffer = await encryptJson(aesKey, {
+          type: "offer",
+          sdp: senderPC.localDescription
+        });
+
+        let connected = false;
+
+        await openSignaling(topic, async rawMsg => {
+          try {
+            const msg = await decryptJson(aesKey, rawMsg);
+            if (msg.type === "hello" && !connected) {
+              broadcastSignal(topic, encryptedOffer);
+            } else if (msg.type === "answer" && !connected) {
+              connected = true;
+              setSenderStatus("Connecting…");
+              await senderPC.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+            }
+          } catch (e) {
+            // Ignore packets encrypted under a different key
+          }
+        });
+
+        broadcastSignal(topic, encryptedOffer);
+        senderTimer = setInterval(() => {
+          if (!connected) broadcastSignal(topic, encryptedOffer);
+        }, 2200);
+      } catch (err) {
+        showToast("Connection failed", true);
+        setSenderStatus("Offline", false);
+      }
+    }
+
+    function streamText(dc, textPayload) {
+      const wrapper = document.getElementById("sendProgressWrapper");
+      const bar = document.getElementById("sendProgressBar");
+      wrapper.classList.remove("hidden");
+      bar.style.width = "100%";
+
+      dc.send(JSON.stringify({
+        type: "text",
+        content: textPayload
+      }));
+
+      bar.classList.remove("progress-shimmer", "bg-blue-600");
+      bar.classList.add("bg-emerald-500");
+      setSenderStatus("Sent", true);
+    }
+
+    function streamFile(dc, file) {
+      const wrapper = document.getElementById("sendProgressWrapper");
+      const bar = document.getElementById("sendProgressBar");
+      const speedEl = document.getElementById("senderSpeedText");
+      wrapper.classList.remove("hidden");
+      speedEl.classList.remove("hidden");
+      speedEl.textContent = "0.0 MB/s";
+      bar.style.width = "0%";
+      setSenderStatus("Transferring… 0%");
+
+      dc.send(JSON.stringify({
+        type: "meta",
+        name: file.name,
+        size: file.size,
+        mime: file.type || "application/octet-stream"
+      }));
+
+      let offset = 0;
+      const startTime = performance.now();
+      let lastSpeedUpdate = startTime;
+      const reader = new FileReader();
+
+      const pump = () => {
+        if (offset >= file.size) return;
+        if (dc.bufferedAmount > MAX_BUFFERED_AMOUNT) return;
+        if (reader.readyState === FileReader.LOADING) return;
+        const slice = file.slice(offset, offset + CHUNK_SIZE);
+        reader.readAsArrayBuffer(slice);
+      };
+
+      dc.onbufferedamountlow = () => {
+        pump();
+      };
+
+      reader.onload = e => {
+        try {
+          dc.send(e.target.result);
+          offset += e.target.result.byteLength;
+
+          const now = performance.now();
+          if (now - lastSpeedUpdate >= 350 || offset >= file.size) {
+            const elapsedSec = Math.max(0.05, (now - startTime) / 1000);
+            const mbPerSec = (offset / (1024 * 1024)) / elapsedSec;
+            speedEl.textContent = `${mbPerSec.toFixed(1)} MB/s`;
+            lastSpeedUpdate = now;
+          }
+
+          const pct = file.size > 0 ? Math.min(100, Math.round((offset / file.size) * 100)) : 100;
+          bar.style.width = pct + "%";
+
+          if (offset < file.size) {
+            setSenderStatus(`Transferring… ${pct}%`);
+            pump();
+          } else {
+            dc.send(JSON.stringify({ type: "done" }));
+            bar.classList.remove("progress-shimmer", "bg-blue-600");
+            bar.classList.add("bg-emerald-500");
+            setSenderStatus("Sent", true);
+          }
+        } catch (err) {
+          showToast("Transfer interrupted", true);
+        }
+      };
+
+      if (file.size === 0) {
+        dc.send(JSON.stringify({ type: "done" }));
+        bar.style.width = "100%";
+        bar.classList.remove("progress-shimmer", "bg-blue-600");
+        bar.classList.add("bg-emerald-500");
+        setSenderStatus("Sent", true);
+      } else {
+        pump();
+      }
+    }
+
+    function cleanupSenderConnection() {
+      if (senderTimer) clearInterval(senderTimer);
+      closeSignaling();
+      if (senderPC) {
+        senderPC.close();
+        senderPC = null;
+      }
+      const bar = document.getElementById("sendProgressBar");
+      bar.style.width = "0%";
+      bar.classList.add("progress-shimmer", "bg-blue-600");
+      bar.classList.remove("bg-emerald-500");
+      document.getElementById("sendProgressWrapper").classList.add("hidden");
+      document.getElementById("senderSpeedText").classList.add("hidden");
+    }
+
+    function resetSender() {
+      cleanupSenderConnection();
+      fileInput.value = "";
+      document.getElementById("sendTextInput").value = "";
+      currentRawSenderKey = "";
+      document.getElementById("selectedFileLabel").textContent = "Choose file";
+      document.getElementById("selectedFileSize").classList.add("hidden");
+      document.getElementById("senderShareBox").classList.add("hidden");
+      document.getElementById("senderStatusRow").classList.add("hidden");
+    }
+
+    ["dragenter", "dragover"].forEach(evtName => {
+      dropZone.addEventListener(evtName, e => {
+        e.preventDefault();
+        dropZone.classList.add("border-blue-500", "bg-blue-50/40");
+      });
+    });
+
+    ["dragleave", "drop"].forEach(evtName => {
+      dropZone.addEventListener(evtName, e => {
+        e.preventDefault();
+        dropZone.classList.remove("border-blue-500", "bg-blue-50/40");
+      });
+    });
+
+    dropZone.addEventListener("drop", e => {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        fileInput.files = e.dataTransfer.files;
+        startSenderFileSession(e.dataTransfer.files[0]);
+      }
+    });
+
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files[0];
+      if (file) {
+        startSenderFileSession(file);
+      }
+    });
+
+    // ----------------- RECEIVER -----------------
+    let receiverPC = null;
+    let receiverTimer = null;
+
+    function setReceiverStatus(text, done = false) {
+      document.getElementById("receiverStatusRow").classList.remove("hidden");
+      document.getElementById("receiverStatusText").textContent = text;
+      document.getElementById("receiverRadar").classList.toggle("hidden", done);
+      document.getElementById("receiverCheckIcon").classList.toggle("hidden", !done);
+    }
+
+    document.getElementById("connectReceiverBtn").addEventListener("click", async () => {
+      const cleanKey = normalizeKey(keyInputEl.value);
+      if (cleanKey.length < 10 || cleanKey.length > 12) {
+        showToast("Enter 10–12 character key", true);
+        keyInputEl.focus();
+        return;
+      }
+
+      if (receiverTimer) clearInterval(receiverTimer);
+      closeSignaling();
+      if (receiverPC) receiverPC.close();
+      document.getElementById("downloadContainer").innerHTML = "";
+
+      const bar = document.getElementById("receiveProgressBar");
+      const speedEl = document.getElementById("receiverSpeedText");
+      bar.style.width = "0%";
+      bar.classList.add("progress-shimmer", "bg-blue-600");
+      bar.classList.remove("bg-emerald-500");
+      document.getElementById("receiveProgressWrapper").classList.add("hidden");
+      speedEl.classList.add("hidden");
+
+      try {
+        setReceiverStatus("Searching…");
+        const { aesKey, topic } = await deriveSessionCrypto(cleanKey);
+
+        receiverPC = new RTCPeerConnection(rtcConfig);
+
+        receiverPC.ondatachannel = event => {
+          if (receiverTimer) clearInterval(receiverTimer);
+          closeSignaling();
+
+          const channel = event.channel;
+          channel.binaryType = "arraybuffer";
+
+          let meta = null;
+          let received = 0;
+          let chunks = [];
+          let fileStartTime = 0;
+          let lastSpeedUpdate = 0;
+
+          // Direct-to-disk streaming state (File System Access API)
+          let diskWritable = null;
+          let writeQueue = Promise.resolve();
+          let pendingChunksBeforeDisk = [];
+          let diskPromptShown = false;
+
+          const finalizeBlobDownload = () => {
+            const blob = new Blob(chunks, { type: meta.mime });
+            const url = URL.createObjectURL(blob);
+
+            bar.style.width = "100%";
+            bar.classList.remove("progress-shimmer", "bg-blue-600");
+            bar.classList.add("bg-emerald-500");
+            setReceiverStatus(`${meta.name} (${formatBytes(meta.size)})`, true);
+
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = meta.name;
+            link.className = "btn-press panel-enter w-full min-h-[50px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm shadow-emerald-600/20 flex items-center justify-center gap-2";
+            link.innerHTML = `
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+              </svg>
+              Save File
+            `;
+            const container = document.getElementById("downloadContainer");
+            container.innerHTML = "";
+            container.appendChild(link);
+          };
+
+          const enableDirectDiskStream = async btnEl => {
+            try {
+              const handle = await window.showSaveFilePicker({ suggestedName: meta.name });
+              diskWritable = await handle.createWritable();
+              if (btnEl) btnEl.remove();
+
+              const buffered = pendingChunksBeforeDisk;
+              pendingChunksBeforeDisk = [];
+              chunks = [];
+              for (const buf of buffered) {
+                writeQueue = writeQueue.then(() => diskWritable.write(buf));
+              }
+              showToast("Streaming directly to disk");
+            } catch (err) {
+              // User cancelled file picker; continue in-memory fallback
+            }
+          };
+
+          channel.onmessage = async e => {
+            if (typeof e.data === "string") {
+              const msg = JSON.parse(e.data);
+
+              // 1. Received Plain Text Payload
+              if (msg.type === "text") {
+                bar.style.width = "100%";
+                bar.classList.remove("progress-shimmer", "bg-blue-600");
+                bar.classList.add("bg-emerald-500");
+                document.getElementById("receiveProgressWrapper").classList.remove("hidden");
+                setReceiverStatus("Received text", true);
+
+                const container = document.getElementById("downloadContainer");
+                container.innerHTML = "";
+
+                const card = document.createElement("div");
+                card.className = "panel-enter space-y-2.5 pt-1";
+
+                const textBox = document.createElement("pre");
+                textBox.className = "w-full max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-2xl bg-slate-50 border border-slate-200 p-3.5 text-sm font-mono-tabular text-slate-900 select-all";
+                textBox.textContent = msg.content;
+
+                const copyBtn = document.createElement("button");
+                copyBtn.type = "button";
+                copyBtn.className = "btn-press w-full min-h-[48px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm shadow-emerald-600/20 flex items-center justify-center gap-2";
+                copyBtn.innerHTML = `
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                  </svg>
+                  Copy Text
+                `;
+                copyBtn.onclick = () => copyPlainText(msg.content, copyBtn);
+
+                card.appendChild(textBox);
+                card.appendChild(copyBtn);
+                container.appendChild(card);
+                return;
+              }
+
+              // 2. Received File Metadata
+              if (msg.type === "meta") {
+                meta = msg;
+                chunks = [];
+                pendingChunksBeforeDisk = [];
+                received = 0;
+                fileStartTime = performance.now();
+                lastSpeedUpdate = fileStartTime;
+
+                document.getElementById("receiveProgressWrapper").classList.remove("hidden");
+                speedEl.classList.remove("hidden");
+                speedEl.textContent = "0.0 MB/s";
+                setReceiverStatus("Receiving… 0%");
+
+                if (typeof window.showSaveFilePicker === "function" && !diskPromptShown) {
+                  diskPromptShown = true;
+                  const container = document.getElementById("downloadContainer");
+                  const diskBtn = document.createElement("button");
+                  diskBtn.type = "button";
+                  diskBtn.className = "btn-press panel-enter w-full min-h-[46px] rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2";
+                  diskBtn.innerHTML = `
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                    </svg>
+                    Save to Disk (${formatBytes(meta.size)})
+                  `;
+                  diskBtn.onclick = () => enableDirectDiskStream(diskBtn);
+                  container.appendChild(diskBtn);
+                }
+              } else if (msg.type === "done" && meta) {
+                if (diskWritable) {
+                  await writeQueue;
+                  await diskWritable.close();
+                  diskWritable = null;
+                  bar.style.width = "100%";
+                  bar.classList.remove("progress-shimmer", "bg-blue-600");
+                  bar.classList.add("bg-emerald-500");
+                  document.getElementById("downloadContainer").innerHTML = "";
+                  setReceiverStatus(`Saved ${meta.name} (${formatBytes(meta.size)})`, true);
+                } else {
+                  finalizeBlobDownload();
+                }
+              }
+            } else {
+              // Binary File Chunk
+              if (diskWritable) {
+                writeQueue = writeQueue.then(() => diskWritable.write(e.data));
+              } else {
+                chunks.push(e.data);
+                if (typeof window.showSaveFilePicker === "function") {
+                  pendingChunksBeforeDisk.push(e.data);
+                }
+              }
+
+              received += e.data.byteLength;
+              const now = performance.now();
+              if (now - lastSpeedUpdate >= 350 || (meta && received >= meta.size)) {
+                const elapsedSec = Math.max(0.05, (now - fileStartTime) / 1000);
+                const mbPerSec = (received / (1024 * 1024)) / elapsedSec;
+                speedEl.textContent = `${mbPerSec.toFixed(1)} MB/s`;
+                lastSpeedUpdate = now;
+              }
+
+              if (meta && meta.size > 0) {
+                const pct = Math.min(100, Math.round((received / meta.size) * 100));
+                bar.style.width = pct + "%";
+                setReceiverStatus(`Receiving… ${pct}%`);
+              }
+            }
+          };
+        };
+
+        let offerHandled = false;
+        const encryptedHello = await encryptJson(aesKey, { type: "hello" });
+
+        await openSignaling(topic, async rawMsg => {
+          try {
+            const msg = await decryptJson(aesKey, rawMsg);
+            if (msg.type === "offer" && !offerHandled) {
+              offerHandled = true;
+              setReceiverStatus("Connecting…");
+              await receiverPC.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+
+              const answer = await receiverPC.createAnswer();
+              await receiverPC.setLocalDescription(answer);
+              await waitIceComplete(receiverPC);
+
+              const encryptedAnswer = await encryptJson(aesKey, {
+                type: "answer",
+                sdp: receiverPC.localDescription
+              });
+              broadcastSignal(topic, encryptedAnswer);
+            }
+          } catch (e) {
+            // Ignore packets encrypted under a different key
+          }
+        });
+
+        broadcastSignal(topic, encryptedHello);
+        receiverTimer = setInterval(() => {
+          if (!offerHandled) broadcastSignal(topic, encryptedHello);
+        }, 2000);
+      } catch (err) {
+        showToast("Connection failed", true);
+        setReceiverStatus("Offline", false);
+      }
+    });
+
+    function resetReceiver() {
+      if (receiverTimer) clearInterval(receiverTimer);
+      closeSignaling();
+      if (receiverPC) {
+        receiverPC.close();
+        receiverPC = null;
+      }
+      keyInputEl.value = "";
+      document.getElementById("receiverStatusRow").classList.add("hidden");
+      document.getElementById("receiveProgressWrapper").classList.add("hidden");
+      document.getElementById("receiverSpeedText").classList.add("hidden");
+      document.getElementById("downloadContainer").innerHTML = "";
+    }
+  </script>
+</body>
+</html>
